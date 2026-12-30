@@ -1,6 +1,10 @@
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { placeOf, render, respond, viewOf } from '../src/chat.ts'
+import type { Turn } from '../src/chat.ts'
 import { Coach } from '../src/coach.ts'
 import type { DayPlan, Decision, Instruction, Session, Settings, Topic } from '../src/domain.ts'
 import { lastInstruction, latestTopics } from '../src/domain.ts'
@@ -36,7 +40,9 @@ export function tempDir(): string {
   return dir
 }
 
-export function claudeStub(body: string): { bin: string; seen: () => { argv: string[]; stdin: string; cwd: string } } {
+type ClaudeStub = { bin: string; record: string; seen: () => { argv: string[]; stdin: string; cwd: string } }
+
+export function claudeStub(body: string): ClaudeStub {
   const dir = tempDir()
   const bin = join(dir, 'claude-stub')
   const record = join(dir, 'seen.json')
@@ -50,7 +56,7 @@ ${body}
 `,
     { mode: 0o700 },
   )
-  return { bin, seen: () => JSON.parse(readFileSync(record, 'utf8')) }
+  return { bin, record, seen: () => JSON.parse(readFileSync(record, 'utf8')) }
 }
 
 export const session = (id: string, over: Partial<Session> = {}): Session => ({
@@ -125,6 +131,69 @@ export class World {
   openNotes(text: string): number {
     const onTheTable = [...latestTopics(this.store.weeks()).values()].filter(({ topic }) => topic.title === text).length
     return onTheTable + this.store.state().pending.filter((note) => note.text === text).length
+  }
+}
+
+const CHAT = join(import.meta.dirname, '../src/chat-main.ts')
+const CLOCK = join(import.meta.dirname, 'fixed-clock.ts')
+
+export type ChatRun = { status: number | null; stdout: string; stderr: string }
+
+export class Phone {
+  readonly root: string
+  address = ''
+  env: Record<string, string> = {}
+  inProcess = false
+  #now: Date
+
+  constructor(root: string, date: DateStr, time: TimeStr) {
+    this.root = root
+    this.#now = moment(date, time)
+  }
+
+  at(date: DateStr, time: TimeStr): this {
+    this.#now = moment(date, time)
+    return this
+  }
+
+  command(args: string[]): { args: string[]; env: NodeJS.ProcessEnv } {
+    const env = { ...process.env, COACH_ENGINE: 'rules', ...this.env, COACH_DATA_DIR: this.root, TEST_NOW: this.#now.toISOString() }
+    return { args: ['--import', CLOCK, CHAT, ...args], env }
+  }
+
+  run(args: string[], input = ''): ChatRun {
+    const command = this.command(args)
+    const { status, stdout, stderr } = spawnSync(process.execPath, command.args, { env: command.env, input, encoding: 'utf8' })
+    return { status, stdout, stderr }
+  }
+
+  open(screen: 'today' | 'consult' | 'records' | 'settings' = 'today'): string {
+    if (this.inProcess) return this.#posted(this.#turn(() => ({ notice: [], place: placeOf(screen) })))
+    return this.#finished(this.run(['--screen', screen]))
+  }
+
+  send(text: string, to = this.address): string {
+    if (this.inProcess) return this.#posted(this.#turn((coach) => respond(coach, { to, text })))
+    return this.#finished(this.run(['--to', to], text))
+  }
+
+  #turn(take: (coach: Coach) => Turn): string {
+    const coach = new Coach({ store: new Store(this.root), clock: () => this.#now })
+    coach.reconcile()
+    return render(take(coach), viewOf(coach))
+  }
+
+  #finished({ status, stdout, stderr }: ChatRun): string {
+    assert.equal(stderr, '')
+    assert.equal(status, 0)
+    return this.#posted(stdout)
+  }
+
+  #posted(post: string): string {
+    const address = /\n宛先: (\S+)\n$/.exec(post)?.[1]
+    assert.ok(address, post)
+    this.address = address
+    return post
   }
 }
 

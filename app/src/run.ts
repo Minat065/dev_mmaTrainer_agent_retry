@@ -1,7 +1,9 @@
+import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { checkDataRoot } from './boundary.ts'
+import { BoundaryError, checkDataRoot } from './boundary.ts'
 import { Coach, NOTICES } from './coach.ts'
 import { claudeDrafter } from './draft-claude.ts'
+import { LockedError, lockDataRoot } from './lock.ts'
 import { createAppServer } from './server.ts'
 import { DataFileError, Store } from './store.ts'
 import { stampLabel } from './time.ts'
@@ -27,17 +29,37 @@ export function configFrom(env: NodeJS.ProcessEnv): Config {
   return { engine, claudeBin: env['COACH_CLAUDE_BIN'] || 'claude', port, allowedHosts }
 }
 
-const describe = (error: unknown): string => {
-  if (error instanceof DataFileError) return error.message
+export function dataRootFrom(env: NodeJS.ProcessEnv): string {
+  const dataRoot = env['COACH_DATA_DIR'] || REPO_ROOT
+  mkdirSync(dataRoot, { recursive: true, mode: 0o700 })
+  return dataRoot
+}
+
+const EXPLAINED = [ConfigError, BoundaryError, LockedError, DataFileError]
+
+export const describe = (error: unknown): string => {
+  if (error instanceof Error && EXPLAINED.some((kind) => error instanceof kind)) return error.message
   const code = error instanceof Error && 'code' in error ? String(error.code) : error instanceof Error ? error.name : 'unknown'
   return `処理に失敗しました（${code}）。`
 }
 
+type Opening = { dataRoot: string; config: Config; clock: Clock }
+export type Opened = { root: string; coach: Coach; release: () => void }
+
+export function openCoach({ dataRoot, config, clock, onError }: Opening & { onError: (error: unknown) => void }): Opened {
+  const root = checkDataRoot(dataRoot)
+  const release = lockDataRoot(root)
+  const claude =
+    config.engine === 'claude'
+      ? claudeDrafter({ bin: config.claudeBin, cwd: REPO_ROOT, timeoutMs: CLAUDE_TIMEOUT_MS })
+      : null
+  return { root, coach: new Coach({ store: new Store(root), clock, claude, onError }), release }
+}
+
 export type Running = { url: string; close: () => Promise<void> }
 
-export async function run(options: { dataRoot: string; config: Config; clock: Clock }): Promise<Running> {
+export async function run(options: Opening): Promise<Running> {
   const { config, clock } = options
-  const root = checkDataRoot(options.dataRoot)
   const say = (message: string): void => console.log(`${stampLabel(clock().toISOString())} ${message}`)
 
   let lastProblem = ''
@@ -47,15 +69,7 @@ export async function run(options: { dataRoot: string; config: Config; clock: Cl
     lastProblem = problem
   }
 
-  const coach = new Coach({
-    store: new Store(root),
-    clock,
-    claude:
-      config.engine === 'claude'
-        ? claudeDrafter({ bin: config.claudeBin, cwd: REPO_ROOT, timeoutMs: CLAUDE_TIMEOUT_MS })
-        : null,
-    onError,
-  })
+  const { root, coach, release } = openCoach({ ...options, onError })
   coach.subscribe(({ notice }) => notice && say(NOTICES[notice]))
 
   const server = createAppServer({ coach, root, allowedHosts: config.allowedHosts, onError })
@@ -63,6 +77,7 @@ export async function run(options: { dataRoot: string; config: Config; clock: Cl
     server.once('error', reject)
     server.listen(config.port, '127.0.0.1', resolve)
   }).catch((error: NodeJS.ErrnoException) => {
+    release()
     if (error.code !== 'EADDRINUSE') throw error
     throw new ConfigError(`ポート ${config.port} は使われています。COACH_PORT で別の番号を指定してください。`)
   })
@@ -86,7 +101,12 @@ export async function run(options: { dataRoot: string; config: Config; clock: Cl
       clearInterval(timer)
       coach.stop()
       server.closeAllConnections()
-      return new Promise((resolve) => server.close(() => resolve()))
+      return new Promise((resolve) =>
+        server.close(() => {
+          release()
+          resolve()
+        }),
+      )
     },
   }
 }

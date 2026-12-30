@@ -121,6 +121,7 @@ const named =
 const APP_DIR = 'coaching/app'
 const PROFILE = 'profile.md'
 const TEMP = `${APP_DIR}/writing.tmp`
+export const LOCK = `${APP_DIR}/lock`
 const file = {
   settings: `${APP_DIR}/settings.json`,
   state: `${APP_DIR}/state.json`,
@@ -131,6 +132,8 @@ const file = {
 export const WRITTEN_PATHS = [
   PROFILE,
   TEMP,
+  LOCK,
+  `${LOCK}-journal`,
   file.settings,
   file.state,
   file.day('2000-01-01'),

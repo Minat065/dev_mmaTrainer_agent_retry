@@ -30,7 +30,7 @@ test('無視対象で、追跡中のファイルがなければ使える', () =>
 })
 
 test('無視対象から外れるファイルがあれば拒む', () => {
-  for (const ignore of ['', '/profile.md\n', '/coaching/\n', '/profile.md\n/coaching/app/*.json\n', '/profile.md\n*.json\n']) {
+  for (const ignore of ['', '/profile.md\n', '/coaching/\n', '/profile.md\n/coaching/app/*.json\n', '/profile.md\n*.json\n', '/profile.md\n*.json\n*.tmp\n']) {
     assert.throws(() => checkDataRoot(gitRepo(ignore)), BoundaryError, JSON.stringify(ignore))
   }
 })
