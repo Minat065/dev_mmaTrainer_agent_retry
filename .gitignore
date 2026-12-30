@@ -1,5 +1,6 @@
 .DS_Store
 *.log
-/outputs/**/*.tmp
+/profiles/
+/outputs/
 
 __pycache__/
