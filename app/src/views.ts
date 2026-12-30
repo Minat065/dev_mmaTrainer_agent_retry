@@ -1,22 +1,29 @@
 import type { Snapshot } from './coach.ts'
-import { inForce, lastInstruction, newId, outcomeOf, sessionsToReport, undecidedCount, undecidedIn } from './domain.ts'
-import type {
-  ActiveStop,
-  Condition,
-  DayPlan,
-  DayRecord,
-  Instruction,
-  Outcome,
-  Result,
-  SessionToDo,
-  StopKind,
-  Topic,
-  Week,
-} from './domain.ts'
+import { inForce, newId, sessionsToReport, undecidedCount } from './domain.ts'
+import type { ActiveStop, Condition, DayPlan, DayRecord, Decision, Instruction, Outcome, Result, SessionToDo } from './domain.ts'
 import { RESULT_LABEL } from './draft-rules.ts'
 import type { RowError, SessionRow, SettingsValues } from './forms.ts'
 import { Html, html } from './html.ts'
-import { WEEKDAYS, addDays, dayLabel, localTime, mondayOf, stampLabel, timeLabel } from './time.ts'
+import {
+  CONDITION_LABEL,
+  DECISION_LABEL,
+  HEAD_REPORT_ADVICE,
+  RECORDS_NOTE,
+  RESULT_CHOICES,
+  STOP_ADVICE,
+  consultOf,
+  dayEvents,
+  longDate,
+  outcomeLabel,
+  recentFacts,
+  stoppedSince,
+  tally,
+  todayOf,
+  weekName,
+  weekRange,
+} from './presentation.ts'
+import type { ConsultTopic, ConsultWeek, Fact } from './presentation.ts'
+import { WEEKDAYS, dayLabel, mondayOf, stampLabel, timeLabel } from './time.ts'
 import type { DateStr } from './time.ts'
 
 type Tab = 'today' | 'consult' | 'records' | null
@@ -77,22 +84,8 @@ ${TABS.map(
 </html>`.markup
 }
 
-function longDate(date: DateStr): string {
-  const [year, month, day] = date.split('-').map(Number)
-  return `${year}年${month}月${dayLabel(date).replace(/^\d+\/(\d+)/, `${day}日`)}`
-}
-
-const weekRange = (weekStart: DateStr): string => `${dayLabel(weekStart)}から ${dayLabel(addDays(weekStart, 6))}`
-
 const problem = (message: string | null | undefined, id = 'problem'): Html | null =>
   message ? html`<p class="problem" id="${id}" role="alert">${message}</p>` : null
-
-const CONDITION_LABEL: Record<Condition, string> = {
-  usual: 'いつも通り',
-  heavy: '重い',
-  symptom: '痛みや症状がある',
-  head: '頭を打った、またはその疑い',
-}
 
 const conditionForm = (date: DateStr, choices: { condition: Condition; label?: string }[]): Html =>
   html`<form method="post" action="/condition" class="choices">
@@ -138,8 +131,6 @@ const planBlock = (instruction: Instruction, heading: 'h1' | 'h2'): Html => {
 
 export type EveningDraft = { date: DateStr; answers: ReadonlyMap<string, string>; note: string; error: string }
 
-const RESULT_CHOICES: Result[] = ['done', 'partial', 'skipped']
-
 function eveningForm(date: DateStr, day: DayRecord | null, draft: EveningDraft | null): Html {
   const typed = draft?.date === date ? draft : null
   const answers = typed?.answers ?? new Map(day?.evening?.results.map(({ sessionId, result }) => [sessionId, result]))
@@ -166,16 +157,14 @@ ${RESULT_CHOICES.map(
 </form>`
 }
 
-const STOP_WORDS: Record<StopKind, string> = { symptom: '痛みや症状', head: '頭を打った、またはその疑い' }
-
 function stoppedBlock(stop: ActiveStop, snapshot: Snapshot): Html {
-  const since = html`<p>${dayLabel(stop.since)}から止めています。理由は「${STOP_WORDS[stop.kind]}」です。</p>`
-  if (stop.kind === 'head') {
-    return html`<section class="halt">
+  const halt = html`<section class="halt">
 <h1>今日の練習は中止</h1>
-<p class="lead">すぐに医師の診察を受けてください。急に悪くなったときは、待たずに救急へ連絡してください。</p>
-${since}
-</section>
+<p class="lead">${STOP_ADVICE[stop.kind]}</p>
+<p>${stoppedSince(stop)}</p>
+</section>`
+  if (stop.kind === 'head') {
+    return html`${halt}
 <section>
 <h2>医師の許可が出たら</h2>
 <p>記録すると、今日から先の計画は草案に戻ります。相談で決め直すまで、練習は届きません。</p>
@@ -187,11 +176,7 @@ ${since}
 </section>`
   }
   const morning = snapshot.day(snapshot.today)?.morning
-  return html`<section class="halt">
-<h1>今日の練習は中止</h1>
-<p class="lead">医療者に確認してください。急に悪くなったときは、待たずに救急へ連絡してください。</p>
-${since}
-</section>
+  return html`${halt}
 <section>
 <h2>痛みや症状は、なくなりましたか？</h2>
 ${morning?.condition === 'symptom' ? html`<p>今日の返事は「まだある」です（${stampLabel(morning.at)}）。</p>` : ''}
@@ -207,50 +192,40 @@ ${conditionForm(snapshot.today, [{ condition: 'symptom', label: 'まだある' }
 export type TodayExtras = { evening?: EveningDraft; noted?: boolean; noteError?: string; problem?: string }
 
 export function todayPage(snapshot: Snapshot, extras: TodayExtras = {}): string {
-  const { today, state, settings, now } = snapshot
-  const day = snapshot.day(today)
-  const yesterday = addDays(today, -1)
-  const previous = snapshot.day(yesterday)
-  const instruction = lastInstruction(day)
+  const { today, state, settings } = snapshot
+  const { day, yesterday, previous, instruction, main, asksYesterday } = todayOf(snapshot)
   const evening = extras.evening ?? null
-  const asksYesterday = lastInstruction(previous)?.kind === 'train' && !previous?.evening
-
-  const planned = (date: DateStr): boolean =>
-    snapshot.weeks.some((week) => week.days.some((plan) => plan.date === date && inForce(plan)))
-
-  const undecidable =
-    snapshot.drafting.length === 0 && !snapshot.weeks.some((week) => week.days.some((plan) => plan.date === today))
-  const undecided = undecidable ? nothingToDecideToday() : planBlock({ kind: 'undecided', reason: '' }, 'h1')
 
   const blocks: Html[] = []
-  if (state.stop) {
-    blocks.push(stoppedBlock(state.stop, snapshot))
-    if (sessionsToReport(day).length > 0 && !day?.evening && localTime(now) >= settings.evening) {
-      blocks.push(html`<section><h2>止める前にした練習</h2>${eveningForm(today, day, evening)}</section>`)
-    }
-  } else if (!instruction) {
-    const waiting = html`<section class="plan"><h1>今日のプランは ${timeLabel(settings.morning)} に届きます</h1></section>`
-    blocks.push(planned(today) ? waiting : undecided)
-  } else if (day?.evening) {
-    blocks.push(html`<section class="plan"><h1>今日の結果を記録しました</h1>
-${resultList(day.evening)}
+  switch (main.kind) {
+    case 'stopped':
+      blocks.push(stoppedBlock(main.stop, snapshot))
+      if (main.reports) blocks.push(html`<section><h2>止める前にした練習</h2>${eveningForm(today, day, evening)}</section>`)
+      break
+    case 'waiting':
+      blocks.push(html`<section class="plan"><h1>今日のプランは ${timeLabel(settings.morning)} に届きます</h1></section>`)
+      break
+    case 'undecided':
+      blocks.push(main.decidable ? planBlock({ kind: 'undecided', reason: '' }, 'h1') : nothingToDecideToday())
+      if (main.asks) blocks.push(html`<section><h2>今日の体調は？</h2>${everyCondition(today)}</section>`)
+      break
+    case 'recorded':
+      blocks.push(html`<section class="plan"><h1>今日の結果を記録しました</h1>
+${resultList(main.evening)}
 ${
-  planned(addDays(today, 1))
+  main.tomorrowPlanned
     ? html`<p>次のプランは、明日 ${timeLabel(settings.morning)} に届きます。</p>`
     : html`<p>明日の計画は、まだ決まっていません。</p><p><a class="button" href="/consult">相談で決める</a></p>`
 }
 <details${evening?.date === today ? html` open` : ''}><summary>結果を直す</summary>${eveningForm(today, day, evening)}</details></section>`)
-  } else if (day?.eveningAskedAt && instruction.kind === 'train') {
-    blocks.push(html`<section class="plan"><h1>今日の練習は、できましたか？</h1>${eveningForm(today, day, evening)}</section>`)
-  } else if (day?.morning) {
-    blocks.push(planBlock(instruction, 'h1'))
-  } else if (instruction.kind === 'undecided') {
-    blocks.push(undecided, html`<section><h2>今日の体調は？</h2>${everyCondition(today)}</section>`)
-  } else {
-    blocks.push(
-      html`<section class="ask"><h1>今日の体調は？</h1>${everyCondition(today)}</section>`,
-      planBlock(instruction, 'h2'),
-    )
+      break
+    case 'evening':
+      blocks.push(html`<section class="plan"><h1>今日の練習は、できましたか？</h1>${eveningForm(today, day, evening)}</section>`)
+      break
+    case 'plan':
+      if (main.asks) blocks.push(html`<section class="ask"><h1>今日の体調は？</h1>${everyCondition(today)}</section>`)
+      blocks.push(planBlock(main.instruction, main.asks ? 'h2' : 'h1'))
+      break
   }
 
   if (asksYesterday) {
@@ -302,7 +277,7 @@ export const headConfirmPage = (snapshot: Snapshot, date: DateStr): string =>
     { title: '確認', path: '/', tab: 'today', snapshot, unsaved: true },
     html`<section class="halt">
 <h1>頭を打った、またはその疑いがありますか？</h1>
-<p class="lead">今すぐ練習をやめ、医師の診察を受けてください。急に悪くなったときは、待たずに救急へ連絡してください。</p>
+<p class="lead">${HEAD_REPORT_ADVICE}</p>
 </section>
 <section>
 <p>記録すると、医師の許可を記録するまで練習は届きません。</p>
@@ -320,50 +295,14 @@ const resultList = ({ results, note }: { results: { title: string; result: Resul
     ({ title, result }) => html`<li><span>${title}</span> <span class="mark ${result}">${RESULT_LABEL[result]}</span></li>`,
   )}</ul>${note === '' ? '' : html`<p class="remark">「${note}」</p>`}`
 
-function outcomeText(outcome: Outcome): Html {
-  switch (outcome.kind) {
-    case 'reported':
-      return resultList(outcome)
-    case 'unrecorded':
-      return html`<p>記録なし</p>`
-    case 'undelivered':
-      return html`<p>届いていません（アプリが止まっていました）</p>`
-    case 'open':
-      return html`<p>返事を待っています</p>`
-    case 'stopped':
-      return html`<p>練習を中止（${STOP_WORDS[outcome.stop]}）</p>`
-    case 'rest':
-      return html`<p>休み</p>`
-    case 'undecided':
-      return html`<p>確定した計画なし</p>`
-  }
-}
+const outcomeText = (outcome: Outcome): Html =>
+  outcome.kind === 'reported' ? resultList(outcome) : html`<p>${outcomeLabel(outcome)}</p>`
 
-type Fact = { date: DateStr; outcome: Outcome; day: DayRecord | null }
-
-function factsBetween(snapshot: Snapshot, from: DateStr, to: DateStr): Fact[] {
-  const plans = new Map(snapshot.weeks.flatMap((week) => week.days).map((plan) => [plan.date, plan]))
-  const facts: Fact[] = []
-  for (let date = from; date <= to; date = addDays(date, 1)) {
-    const day = snapshot.day(date)
-    const plan = plans.get(date) ?? null
-    if (day || plan) facts.push({ date, day, outcome: outcomeOf(plan, day, date, snapshot.today) })
-  }
-  return facts
-}
-
-function factsBlock(snapshot: Snapshot, week: Week): Html {
-  const from = addDays(week.weekStart, -7)
-  const to = addDays(week.weekStart, -1)
-  const facts = factsBetween(snapshot, from, to < snapshot.today ? to : snapshot.today)
-  const heading = from === mondayOf(snapshot.today) ? '今週の事実' : '先週の事実'
-  if (facts.length === 0) return html`<section><h2>${heading}</h2><p>記録はまだありません。</p></section>`
-  const results = facts.flatMap(({ outcome }) => (outcome.kind === 'reported' ? outcome.results : []))
-  const counts = RESULT_CHOICES.map((result) => `${RESULT_LABEL[result]} ${results.filter((entry) => entry.result === result).length}`)
-  const unrecorded = facts.filter(({ outcome }) => outcome.kind === 'unrecorded').length
+function factsBlock({ factsHeading, facts }: ConsultWeek): Html {
+  if (facts.length === 0) return html`<section><h2>${factsHeading}</h2><p>記録はまだありません。</p></section>`
   return html`<section>
-<h2>${heading}</h2>
-<p class="tally">${counts.join('、')}。${unrecorded > 0 ? `記録なし ${unrecorded} 日は、判定不能です。` : ''}</p>
+<h2>${factsHeading}</h2>
+<p class="tally">${tally(facts)}</p>
 <details><summary>日ごとに見る</summary>${factList(facts)}</details>
 </section>`
 }
@@ -371,9 +310,7 @@ function factsBlock(snapshot: Snapshot, week: Week): Html {
 const factList = (facts: Fact[]): Html =>
   html`<ul class="facts">${facts.map(({ date, outcome }) => html`<li><p class="date">${dayLabel(date)}</p><div>${outcomeText(outcome)}</div></li>`)}</ul>`
 
-const DECISION_LABEL = { draft: '草案', adopted: '採用', revised: '修正', deferred: '保留' } as const
-
-const seal = (state: keyof typeof DECISION_LABEL): Html => html`<span class="seal ${state}">${DECISION_LABEL[state]}</span>`
+const seal = (state: Decision['state']): Html => html`<span class="seal ${state}">${DECISION_LABEL[state]}</span>`
 
 function dayCard(plan: DayPlan): Html {
   const { date, sessions, because, decision } = plan
@@ -406,15 +343,10 @@ ${decision.state === 'draft' ? html`<button name="decision" value="deferred">保
 
 export type TopicDraft = { id: string; text: string; error: string }
 
-function topicCard(topic: Topic, week: Week, weeks: Week[], open: boolean, typed: TopicDraft | null): Html {
+function topicCard({ topic, open, heldBefore }: ConsultTopic, weekStart: DateStr, typed: TopicDraft | null): Html {
   const { id, title, proposal, decision } = topic
-  const action = `/consult/topic/${week.weekStart}/${encodeURIComponent(id)}`
+  const action = `/consult/topic/${weekStart}/${encodeURIComponent(id)}`
   const field = `topic-${id}`
-  const heldBefore = weeks.some(
-    (other) =>
-      other.weekStart < week.weekStart &&
-      other.topics.some((earlier) => earlier.id === id && earlier.decision.state === 'deferred'),
-  )
   const revise = html`<form method="post" action="${action}">
 ${problem(typed?.error, `${field}-problem`)}
 <label for="${field}">決めた内容</label>
@@ -449,23 +381,13 @@ ${
 export type ConsultExtras = { weekStart?: DateStr | null; topic?: TopicDraft; problem?: string }
 
 export function consultPage(snapshot: Snapshot, extras: ConsultExtras = {}): string {
-  const { today, weeks, drafting, state } = snapshot
-  const thisWeek = mondayOf(today)
-  const current = weeks.filter((week) => week.weekStart >= thisWeek)
-  const waiting = (week: Week): number => {
-    const { days, topics } = undecidedIn(week, weeks, today)
-    return days.length + topics.length
-  }
-  const chosen =
-    current.find((week) => week.weekStart === extras.weekStart) ??
-    current.find((week) => waiting(week) > 0) ??
-    current.at(-1)
-  const name = (weekStart: DateStr): string => (weekStart === thisWeek ? '今週' : '来週')
+  const { today, drafting, state } = snapshot
+  const { open, chosen } = consultOf(snapshot, extras.weekStart ?? null)
   const page = { title: '相談', tab: 'consult', snapshot, refresh: drafting.length > 0 } as const
 
   const drafts = drafting.map(
     (weekStart) =>
-      html`<p class="notice">${name(weekStart)}の案を起案中です。できると、この画面に出ます。</p>`,
+      html`<p class="notice">${weekName(weekStart, today)}の案を起案中です。できると、この画面に出ます。</p>`,
   )
   if (!chosen) {
     const body = drafting.length > 0
@@ -474,55 +396,44 @@ export function consultPage(snapshot: Snapshot, extras: ConsultExtras = {}): str
     return layout({ ...page, path: '/consult' }, html`${problem(extras.problem)}<section class="plan">${body}</section>`)
   }
 
-  const count = waiting(chosen)
-  const { days: undecidedDays, topics: undecidedTopics } = undecidedIn(chosen, weeks, today)
-  const resting = undecidedDays.filter((day) => day.sessions.length === 0).length
-  const held = chosen.days.filter(({ date, decision }) => date >= today && decision.state === 'deferred').length
-  const path = `/consult?week=${chosen.weekStart}`
+  const { week, name, count, undecidedDays, undecidedTopics, resting, held, days, topics } = chosen
+  const { weekStart } = week
   return layout(
-    { ...page, path, unsaved: Boolean(extras.topic) },
+    { ...page, path: `/consult?week=${weekStart}`, unsaved: Boolean(extras.topic) },
     html`${problem(extras.problem)}
 ${
-  current.length > 1
-    ? html`<nav class="weeks" aria-label="週">${current.map(
-        (week) =>
-          html`<a href="/consult?week=${week.weekStart}"${week === chosen ? html` aria-current="page"` : ''}>${name(week.weekStart)}${waiting(week) > 0 ? html` <span class="count">${waiting(week)}</span>` : ''}</a>`,
+  open.length > 1
+    ? html`<nav class="weeks" aria-label="週">${open.map(
+        (other) =>
+          html`<a href="/consult?week=${other.week.weekStart}"${other.week === week ? html` aria-current="page"` : ''}>${other.name}${other.count > 0 ? html` <span class="count">${other.count}</span>` : ''}</a>`,
       )}</nav>`
     : ''
 }
 <section class="plan">
-<p class="eyebrow">${name(chosen.weekStart)}の相談 ${weekRange(chosen.weekStart)}</p>
+<p class="eyebrow">${name}の相談 ${weekRange(weekStart)}</p>
 <h1>${count > 0 ? `決めていないことが ${count} 件` : 'この週は決まりました'}</h1>
-${undecidedTopics.length > 0 && undecidedDays.length > 0 ? html`<p>議題 ${undecidedTopics.length} 件、日ごとの計画 ${undecidedDays.length} 日です。</p>` : ''}
+${undecidedTopics > 0 && undecidedDays > 0 ? html`<p>議題 ${undecidedTopics} 件、日ごとの計画 ${undecidedDays} 日です。</p>` : ''}
 ${held > 0 ? html`<p>保留の日が ${held} 日あります。決めるまで、その日の指示は届きません。</p>` : ''}
 ${state.stop ? html`<p class="notice">今は練習を止めています。${state.stop.kind === 'head' ? '医師の許可を記録すると、今日から先の日は草案に戻ります。' : '決めた計画は、止めている間は届きません。'}</p>` : ''}
-${chosen.notice ? html`<p class="notice">${chosen.notice}</p>` : ''}
+${week.notice ? html`<p class="notice">${week.notice}</p>` : ''}
 ${drafts}
 </section>
-${factsBlock(snapshot, chosen)}
+${factsBlock(chosen)}
 ${
-  chosen.topics.length > 0
+  topics.length > 0
     ? html`<section><h2>議題</h2>
 <p class="quiet">議題を採用しても、日ごとの計画は変わりません。計画は、それぞれの日の「修正」で変えます。</p>
-${chosen.topics.map((topic) =>
-  topicCard(
-    topic,
-    chosen,
-    weeks,
-    !weeks.some((later) => later.weekStart > chosen.weekStart && later.topics.some(({ id }) => id === topic.id)),
-    extras.topic?.id === topic.id ? extras.topic : null,
-  ),
-)}</section>`
+${topics.map((entry) => topicCard(entry, weekStart, extras.topic?.id === entry.topic.id ? extras.topic : null))}</section>`
     : ''
 }
 <section><h2>日ごとの計画</h2>
 <p class="quiet">採用か修正をした日だけが、選手に届きます。</p>
-${chosen.days.filter(({ date }) => date >= today).map(dayCard)}
+${days.map(dayCard)}
 ${
-  undecidedDays.length > 0
+  undecidedDays > 0
     ? html`<form method="post" action="/consult/adopt" class="adopt">
-<input type="hidden" name="week" value="${chosen.weekStart}">
-<button class="primary">残りの ${undecidedDays.length} 日をまとめて採用する</button>
+<input type="hidden" name="week" value="${weekStart}">
+<button class="primary">残りの ${undecidedDays} 日をまとめて採用する</button>
 ${resting > 0 ? html`<p class="quiet">練習が空の ${resting} 日は、休みになります。</p>` : ''}
 </form>`
     : ''
@@ -573,20 +484,6 @@ ${rows.map(box)}
   )
 }
 
-const instructionSummary = (instruction: Instruction): string =>
-  instruction.kind === 'train'
-    ? instruction.sessions.map(({ title, version }) => (version === 'light' ? `${title}（重い日の版）` : title)).join('、')
-    : { rest: '休み', undecided: '計画が未確定', stopped: '練習を中止' }[instruction.kind]
-
-function dayEvents(day: DayRecord): { at: string; text: string }[] {
-  const { morning, deliveries, clearances } = day
-  return [
-    ...(morning ? [{ at: morning.at, text: `体調の返事は「${CONDITION_LABEL[morning.condition]}」` }] : []),
-    ...clearances.map(({ at, stop }) => ({ at, text: stop.kind === 'head' ? '医師の許可を記録' : '症状がなくなったと記録' })),
-    ...deliveries.map(({ at, instruction }) => ({ at, text: `指示は「${instructionSummary(instruction)}」` })),
-  ].sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
-}
-
 function recordEntry({ date, day, outcome }: Fact): Html {
   const events = day ? dayEvents(day) : []
   return html`<li><p class="date">${dayLabel(date)}</p><div>${outcomeText(outcome)}
@@ -598,13 +495,12 @@ ${
 }
 
 export function recordsPage(snapshot: Snapshot): string {
-  const { today } = snapshot
-  const facts = factsBetween(snapshot, addDays(today, -27), today).toReversed()
+  const facts = recentFacts(snapshot)
   const starts = [...new Set(facts.map(({ date }) => mondayOf(date)))]
   return layout(
     { title: '記録', path: '/records', tab: 'records', snapshot },
     html`<section class="plan"><h1>直近 4 週間の記録</h1>
-<p>${facts.length > 0 ? '「記録なし」は返事がなかった日です。達成にも未達にも数えません。' : '記録はまだありません。'}</p></section>
+<p>${facts.length > 0 ? RECORDS_NOTE : '記録はまだありません。'}</p></section>
 ${starts.map(
   (weekStart) => html`<section><h2>${weekRange(weekStart)}</h2>
 <ul class="facts">${facts.filter(({ date }) => mondayOf(date) === weekStart).map(recordEntry)}</ul></section>`,
