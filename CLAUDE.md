@@ -6,6 +6,7 @@ MMA トレーナーの判断を支援するスキル群（26 本）を Claude Co
 - `REQUIREMENTS.md`: 要求ドキュメント。目的、26 スキルの一覧と担当範囲、共通要件、成果物の置き場所、初期実装順、未決事項。スキルを書く前に必ず読む。
 - `docs/DECISIONS.md`: REQUIREMENTS.md の未決事項を確定した記録。スキルとサブエージェントの使い分け基準、実行環境、選手データの扱い。
 - `docs/COACHING_MERGE.md`: 実運用のコーチング手順を合流させる設計。合流先、規則の分類、進め方、未決事項。
+- `docs/APP_DESIGN.md`: 主環境である独自アプリ（`app/`）の体験設計。決めたことと決めていないこと。起動と試験は `app/README.md`。
 - `.claude/skills/_template/SKILL.md`: 全スキル共通の雛形。新規スキルはこれを複製して作る。
 
 ## 全スキル共通の要件（REQUIREMENTS.md 第 3 節の要約。本文が優先）
@@ -16,7 +17,7 @@ MMA トレーナーの判断を支援するスキル群（26 本）を Claude Co
 5. 選手プロファイルの参照: 選手固有の判断は `profiles/` 配下のプロファイルを読んでから行う。
 
 ## 規約
-- このリポジトリは public。選手個人のデータを追跡対象のファイルや commit メッセージに書かない。`profiles/` と `outputs/` は commit しない（`docs/DECISIONS.md` の D-3）。
+- このリポジトリは public。選手個人のデータを追跡対象のファイルや commit メッセージに書かない。`profiles/`、`outputs/`、`profile.md`、`coaching/` は commit しない（`docs/DECISIONS.md` の D-3 と D-4）。
 - スキルは `.claude/skills/<skill-name>/SKILL.md`。名前は英小文字とハイフン。
 - サブエージェントは `.claude/agents/<agent-name>.md`。使い分けは `docs/DECISIONS.md` に従う。
 - SKILL.md は 500 行以内。手順や参照資料が長くなる場合は同ディレクトリの `references/` に分けて SKILL.md から相対パスで指す。

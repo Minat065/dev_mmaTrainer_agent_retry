@@ -2,5 +2,9 @@
 *.log
 /profiles/
 /outputs/
+/profile.md*
+/.profile.md*
+/coaching/
+node_modules/
 
 __pycache__/

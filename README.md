@@ -1,6 +1,20 @@
 # dev_mmaTrainer_agent
 
-MMA トレーナー向けの判断支援スキル群を Claude Code 上で動かすためのリポジトリ。
+MMA トレーナーと選手のためのコーチングアプリと、その判断を支援する Claude Code のスキル群を置くリポジトリ。
+
+## アプリ
+
+朝にプランを届け、体調と結果をたずね、週次相談を用意する。Node.js 24 以上で動く。架空の選手で試すコマンドは次のとおり。
+
+```
+cd app
+npm run demo
+```
+
+- 使い方: `app/README.md`
+- 体験の設計: `docs/APP_DESIGN.md`
+
+## スキル
 
 - 要求: `REQUIREMENTS.md`
 - 設計上の確定事項: `docs/DECISIONS.md`
